@@ -1,0 +1,499 @@
+/* global React, Firefly, Avatar, IconArrowUp, IconPlus, IconImage, IconVideo, IconAgent, IconSparkle, IconWorkflow, IconSkill, IconChevronRight, IconChevronDown, IconSearch, IconBookmark, IconHeart */
+
+// Agent / 创作 页面 —— 参考即梦(对话目录 + 顶部筛选条) + 堆友(展开工作流画布)
+// 结构：左对话目录 · 中对话流 · 右上悬浮功能条 · 可展开画布
+
+const { useState: useStateAg, useEffect: useEffectAg, useRef: useRefAg } = React;
+
+// 根据背景亮度选可读文字色（lime 等浅色 → ink 文字；ink 等深色 → 白文字）
+const readableOn = (hex) => {
+  const c = String(hex || "#CFEF00").replace("#", "");
+  const r = parseInt(c.slice(0, 2), 16), g = parseInt(c.slice(2, 4), 16), b = parseInt(c.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6 ? "#16180F" : "#fff";
+};
+
+const SCENARIOS = [
+  { icon: "IconImage",    label: "女装图文笔记",     prompt: "帮我做一组女装图文笔记，清新日系风格", color: "#a468ff" },
+  { icon: "IconWorkflow", label: "运动短裤主图",     prompt: "生成 5 张运动短裤电商主图，强调透气科技", color: "#f59e0b" },
+  { icon: "IconBookmark", label: "小红书风格笔记",   prompt: "帮我做一组小红书风格的种草笔记", color: "#ec4899" },
+  { icon: "IconAgent",    label: "海边户外穿搭笔记", prompt: "生成海边户外穿搭笔记，夏日度假风", color: "#06b6d4" },
+  { icon: "IconSparkle",  label: "茶具主图",         prompt: "生成 5 张茶具电商主图，国风意境", color: "#5F6E00" },
+  { icon: "IconHeart",    label: "美妆种草笔记",     prompt: "帮我做一组美妆种草笔记，口红试色", color: "#ec4899" },
+  { icon: "IconVideo",    label: "裸眼3D视频",       prompt: "把这张产品图做成裸眼 3D 短视频", color: "#f59e0b" },
+  { icon: "IconSkill",    label: "电影质感胶片风格笔记", prompt: "生成电影质感胶片风格的图文笔记", color: "#a468ff" },
+  { icon: "IconImage",    label: "家居场景主图",     prompt: "生成家居场景主图，北欧极简风", color: "#22c55e" },
+  { icon: "IconAgent",    label: "户外鞋主图",       prompt: "生成户外鞋电商主图，山野探险主题", color: "#06b6d4" },
+  { icon: "IconSparkle",  label: "咖啡探店笔记",     prompt: "帮我做一组咖啡探店笔记，Ins 风格", color: "#5F6E00" },
+  { icon: "IconWorkflow", label: "包装质感海报",     prompt: "生成包装质感海报，高级感设计", color: "#f59e0b" },
+];
+
+// 系统从 SKU 读取到的商品 —— 生成前用于确认
+const WORK_IMGS = [
+  "home-feed-min/w1.jpg",
+  "home-feed-min/s5.jpg",
+  "home-feed-min/w7.jpg",
+  "home-feed-min/s1.jpg",
+  "home-feed-min/w9.jpg"
+];
+
+const PRODUCT = {
+  img: "home-feed-min/s1.jpg",
+  sku: "6920174503128",
+  name: "冰丝速干运动套装 · 男士短袖短裤两件套",
+  category: "运动户外 / 运动套装",
+  colorName: "宝蓝拼藏青",
+  colorHex: "#2F4B8F",
+  imgCount: 5,
+  points: ["冰丝速干", "高弹透气", "运动套装"],
+};
+
+// 识别用户文本中的 SKU ID / 模板 ID，自动渲染为信息标签
+const UserText = ({ text }) => {
+  const RE = /((?:商品\s*)?SKU\s*(?:ID)?\s*[:：]?\s*\d+|(?:使用)?模板\s*ID\s*[:：]?\s*\d+)/g;
+  const nodes = []; let last = 0, m, i = 0;
+  while ((m = RE.exec(text)) !== null) {
+    if (m.index > last) nodes.push(text.slice(last, m.index));
+    const digits = (m[0].match(/\d+/) || [""])[0];
+    const label = /模板/.test(m[0]) ? "使用模板 ID：" : "商品 SKU ID：";
+    nodes.push(<span key={i++} style={{ display: "inline-flex", alignItems: "center", background: "#EEF0EA", color: "#4A4E40", fontSize: 12, borderRadius: 5, padding: "0 6px", margin: "0 2px", fontFamily: "var(--font-cjk)", whiteSpace: "nowrap" }}>{label + digits}</span>);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return <>{nodes}</>;
+};
+
+// 迷你商品卡 —— mode="composer"(输入框上方 · 可更换) / mode="message"(用户消息组内 · 只读)
+const MiniProductCard = ({ product, mode = "message", accent, onChange }) => {
+  const composer = mode === "composer";
+
+  // 消息组内 —— 竖向商品卡（参考图样式：商品图 + 轮播角标 + SKU 胶囊 + 名称/类目/卖点）
+  if (!composer) {
+    return (
+      <div style={{ width: 208, background: "#fff", border: "1px solid #E1E3D8", borderRadius: 16,
+        overflow: "hidden", fontFamily: "var(--font-cjk)", boxShadow: "0 2px 8px rgba(20,22,14,0.06)" }}>
+        <div style={{ position: "relative", aspectRatio: product.ratio || "3/4", background: "#EDEFE6" }}>
+          <img src={product.img} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+        </div>
+        <div style={{ padding: "9px 11px 11px" }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#16180F", lineHeight: 1.4,
+            display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{product.name}</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 8 }}>
+            {product.points.map(p => (
+              <span key={p} style={{ fontSize: 10, color: "#5E6253", background: "#EDEFE6", padding: "2px 7px", borderRadius: 4 }}>{p}</span>
+            ))}
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 9, fontSize: 11, fontWeight: 500 }}>
+            <span style={{ fontSize: 11, fontWeight: 500, color: "#9AA091", letterSpacing: 0.5, fontFamily: "PingFang SC" }}>SKU</span>
+            <span style={{ color: "#9AA091", fontFamily: "PingFang SC", fontVariantNumeric: "tabular-nums", letterSpacing: 0.3, fontWeight: 500 }}>{product.sku}</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 输入框上方 —— 横向确认条
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 11, fontFamily: "var(--font-cjk)",
+      background: "#FBFCF3", border: "1px solid #E7EBC8", borderRadius: 12, padding: "8px 10px" }}>
+      <div style={{ width: 46, height: 46, borderRadius: 8, overflow: "hidden", flexShrink: 0,
+        background: "#EDEFE6", border: "1px solid #E1E3D8" }}>
+        <img src={product.img} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4, minWidth: 0 }}>
+          <span style={{ fontSize: 9.5, fontWeight: 800, color: "#5F6E00", background: "#F2FCB8",
+            padding: "1px 6px", borderRadius: 4, letterSpacing: 0.5, flexShrink: 0 }}>SKU</span>
+          <span style={{ fontSize: 12, fontWeight: 700, color: "#16180F", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums", letterSpacing: 0.3, flexShrink: 0 }}>{product.sku}</span>
+          <span style={{ fontSize: 12, color: "#16180F", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{product.name}</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 10.5, color: "#5F6E00", background: "#F2FCB8", padding: "1px 7px", borderRadius: 4, fontWeight: 600 }}>{product.category}</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "#5E6253" }}>
+            <span style={{ width: 9, height: 9, borderRadius: "50%", background: product.colorHex, border: "1px solid rgba(0,0,0,0.14)", flexShrink: 0 }} />
+            {product.colorName}
+          </span>
+          {product.points.map(p => (
+            <span key={p} style={{ fontSize: 10, color: "#5E6253", background: "#EDEFE6", padding: "2px 7px", borderRadius: 4 }}>{p}</span>
+          ))}
+        </div>
+      </div>
+      <button onClick={onChange} title="更换商品"
+        style={{ flexShrink: 0, alignSelf: "stretch", display: "flex", alignItems: "center", gap: 4,
+          fontSize: 11.5, fontWeight: 600, color: "#5F6E00", background: "none", border: "none",
+          cursor: "pointer", fontFamily: "var(--font-cjk)", padding: "0 4px 0 8px", borderLeft: "1px solid #E7EBC8" }}>
+        更换
+      </button>
+    </div>
+  );
+};
+
+// ===== Agent 思考流（信息结构参考） =====
+const thinkIcon = (kind, c) => kind === "img"
+  ? <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 17l5-5 4 4 3-3 5 5"/></svg>
+  : <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={c} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18h6M10 21.5h4M12 2.5a6 6 0 0 0-3.8 10.6c.7.6 1.3 1.4 1.3 2.4h5c0-1 .6-1.8 1.3-2.4A6 6 0 0 0 12 2.5Z"/></svg>;
+
+const renderInline = (str) => String(str).split("`").map((seg, i) =>
+  i % 2
+    ? <code key={i} style={{ fontFamily: "var(--font-mono)", fontSize: 12, background: "#EDEFE6", color: "#43473A", padding: "1px 6px", borderRadius: 4 }}>{seg}</code>
+    : <React.Fragment key={i}>{seg}</React.Fragment>
+);
+
+const ThinkingBlock = ({ think }) => {
+  const [open, setOpen] = useStateAg(true);
+  const traceRow = (kind, text, bold) => (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: bold ? 13.5 : 13,
+      color: bold ? "#16180F" : "#A9AC9C", fontWeight: bold ? 700 : 500 }}>
+      {thinkIcon(kind, bold ? "#16180F" : "#A9AC9C")}{text}
+    </div>
+  );
+  return (
+    <div style={{ fontFamily: "var(--font-cjk)", maxWidth: "88%" }}>
+      <button onClick={() => setOpen(o => !o)}
+        style={{ display: "inline-flex", alignItems: "center", gap: 8, background: "none", border: "none",
+          cursor: "pointer", padding: 0, marginBottom: open ? 12 : 0 }}>
+        <span style={{ fontSize: 14, fontWeight: 700, color: "#5F6E00" }}>思考中</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7E8273" strokeWidth="2"
+          strokeLinecap="round" strokeLinejoin="round"
+          style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .15s" }}><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      {open && (
+        <div style={{ borderLeft: "2px solid #E1E3D8", paddingLeft: 16, marginLeft: 10,
+          display: "flex", flexDirection: "column", gap: 12 }}>
+          {traceRow("idea", "思考过程")}
+          {traceRow("img", "使用技能：读取 Skill")}
+          {traceRow("idea", "思考中", true)}
+          {think.paras.map((p, i) => (
+            <div key={i} style={{ fontSize: 13, color: "#5E6253", lineHeight: 1.75 }}>{renderInline(p)}</div>
+          ))}
+          {think.list && (
+            <ol style={{ margin: 0, paddingLeft: 20, display: "flex", flexDirection: "column", gap: 8 }}>
+              {think.list.map((li, i) => (
+                <li key={i} style={{ fontSize: 13, color: "#5E6253", lineHeight: 1.6 }}>{renderInline(li)}</li>
+              ))}
+            </ol>
+          )}
+          {think.tail && <div style={{ fontSize: 13, color: "#5E6253", lineHeight: 1.75 }}>{renderInline(think.tail)}</div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CONVOS = [
+  { id: 1, title: "618 化妆品营销海报", time: "今天", kind: "summer" },
+  { id: 2, title: "二次元小狐狸 IP 形象", time: "今天", kind: "kids" },
+  { id: 3, title: "运动鞋电商主图", time: "昨天", kind: "snack" },
+  { id: 4, title: "国风插画封面设计", time: "昨天", kind: "poster" },
+  { id: 5, title: "数字人口播脚本", time: "更早", kind: "portrait" },
+];
+
+// ===== 左侧对话目录 =====
+const ConvoSidebar = ({ accent, activeId, onSelect, onNew, onCollapse }) => {
+  const [menuId, setMenuId] = useStateAg(null);
+  const [hoverId, setHoverId] = useStateAg(null);
+  const [moreHover, setMoreHover] = useStateAg(null);
+  const hoverTimer = useRefAg(null);
+  const closeTimer = useRefAg(null);
+  const menuMode = useRefAg(null); // 'hover' | 'click'
+  return (
+  <div style={{ width: 248, flexShrink: 0, background: "#fff", borderRight: "1px solid #E1E3D8",
+                display: "flex", flexDirection: "column", height: "100vh" }}
+       onClick={() => setMenuId(null)}>
+    <div style={{ padding: "20px 16px 12px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+      <span style={{ fontSize: 15, fontWeight: 800, color: "#16180F", fontFamily: "var(--font-cjk)" }}>开启创作</span>
+      <button onClick={onCollapse} title="收起目录"
+        style={{ width: 28, height: 28, borderRadius: 7, border: "none", background: "transparent", cursor: "pointer",
+          display: "flex", alignItems: "center", justifyContent: "center", color: "#7E8273" }}
+        onMouseEnter={e => e.currentTarget.style.background = "#F6F7F1"}
+        onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+      </button>
+    </div>
+    <div style={{ padding: "0 12px" }}>
+      {[{ ic: "edit", label: "新对话" }].map((it, i) => (
+        <button key={i} onClick={i === 0 ? onNew : undefined}
+          style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "10px 12px",
+            borderRadius: 10, border: "none", background: "transparent", cursor: "pointer",
+            fontSize: 13.5, color: "#16180F", fontFamily: "var(--font-cjk)", fontWeight: 500, marginBottom: 2 }}
+          onMouseEnter={e => e.currentTarget.style.background = "#F6F7F1"}
+          onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+          {i === 0
+            ? <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#43473A" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4v16h16v-7"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></svg>
+            : <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#43473A" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12 7.7L3 21l1.8-6A8.5 8.5 0 1 1 21 11.5z"/></svg>}
+          {it.label}
+        </button>
+      ))}
+    </div>
+    <div style={{ padding: "16px 18px 8px", fontSize: 11.5, color: "#A9AC9C", fontWeight: 600, fontFamily: "var(--font-cjk)" }}>最近</div>
+    <div style={{ flex: 1, overflowY: "auto", padding: "0 12px 16px" }}>
+      {CONVOS.map(c => {
+        const on = c.id === activeId;
+        return (
+          <button key={c.id} onClick={() => onSelect(c.id)}
+            onMouseEnter={() => setHoverId(c.id)} onMouseLeave={() => setHoverId(null)}
+            style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "9px 10px",
+              borderRadius: 10, border: "none", cursor: "pointer", marginBottom: 2,
+              background: on ? "#F2FCB8" : (hoverId === c.id ? "#F6F7F1" : "transparent"), textAlign: "left", fontFamily: "var(--font-cjk)" }}>
+            <div style={{ width: 28, height: 28, borderRadius: 7, flexShrink: 0,
+              background: on ? "#CFEF00" : "#EDEFE6",
+              display: "flex", alignItems: "center", justifyContent: "center", color: on ? "#0C0D0A" : "#A9AC9C" }}>
+              <IconImage size={14} />
+            </div>
+            <span style={{ flex: 1, fontSize: 13, color: on ? "#16180F" : "#43473A", fontWeight: on ? 600 : 500,
+              whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.title}</span>
+            <span className="conv-more" title="更多操作"
+              onClick={e => { e.stopPropagation(); clearTimeout(hoverTimer.current); clearTimeout(closeTimer.current); menuMode.current = "click"; setMenuId(menuId === c.id ? null : c.id); }}
+              style={{ position: "relative", flexShrink: 0, width: 24, height: 24, borderRadius: 6, opacity: (on || hoverId === c.id || menuId === c.id) ? 1 : 0,
+                display: "flex", alignItems: "center", justifyContent: "center", color: "#7E8273",
+                background: (moreHover === c.id || menuId === c.id) ? "rgba(20,22,14,0.08)" : "transparent",
+                transition: "opacity .12s, background .12s" }}
+              onMouseEnter={() => { setMoreHover(c.id); clearTimeout(closeTimer.current); clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => { menuMode.current = "hover"; setMenuId(c.id); }, 500); }}
+              onMouseLeave={() => { setMoreHover(null); clearTimeout(hoverTimer.current); if (menuMode.current === "hover") { clearTimeout(closeTimer.current); closeTimer.current = setTimeout(() => setMenuId(null), 260); } }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+              {menuId === c.id && (
+                <div onClick={e => e.stopPropagation()}
+                  onMouseEnter={() => { clearTimeout(closeTimer.current); }}
+                  onMouseLeave={() => { if (menuMode.current === "hover") { clearTimeout(closeTimer.current); closeTimer.current = setTimeout(() => setMenuId(null), 200); } }}
+                  style={{ position: "absolute", top: 26, right: 0, zIndex: 40, minWidth: 124,
+                    background: "#fff", border: "1px solid #E1E3D8", borderRadius: 10,
+                    boxShadow: "0 12px 32px rgba(20,22,14,0.14)", padding: 6 }}>
+                  {[{ k: "pin", label: "置顶" }, { k: "rename", label: "重命名" }, { k: "delete", label: "删除", danger: true }].map(mi => (
+                    <div key={mi.k} onClick={() => setMenuId(null)}
+                      style={{ display: "flex", alignItems: "center", gap: 9, padding: "8px 12px", borderRadius: 7,
+                        fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "var(--font-cjk)",
+                        color: mi.danger ? "#E8453C" : "#16180F" }}
+                      onMouseEnter={e => e.currentTarget.style.background = mi.danger ? "#FCE9E7" : "#F6F7F1"}
+                      onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+                      {mi.k === "pin" && <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 3h6l-1 7 3 3H7l3-3-1-7z"/></svg>}
+                      {mi.k === "rename" && <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>}
+                      {mi.k === "delete" && <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>}
+                      {mi.label}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  </div>
+  );
+};
+
+// ===== 右上悬浮功能条 =====
+const FloatingToolbar = ({ canvasOpen, onToggleCanvas }) => null;
+const tbSeg = { height: 30, padding: "0 12px", border: "none", background: "transparent", color: "#16180F",
+  fontSize: 13, fontWeight: 600, cursor: "pointer", display: "inline-flex", alignItems: "center",
+  justifyContent: "center", fontFamily: "var(--font-cjk)", borderRadius: 9999 };
+const tbDiv = { width: 1, height: 16, background: "#E1E3D8", flexShrink: 0 };
+
+// ===== 右侧工作流画布（展开时）=====
+const CanvasPanel = () => (
+  <div style={{ flex: 1, minWidth: 0, position: "relative", overflow: "hidden",
+    backgroundColor: "#F6F7F1", borderLeft: "1px solid #E1E3D8",
+    backgroundImage: "radial-gradient(#CDD0C2 1.1px, transparent 1.1px)", backgroundSize: "22px 22px" }}>
+    <svg style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+      <path d="M 210 150 C 270 150, 270 150, 330 150" stroke="#CFEF00" strokeWidth="2.5" fill="none" />
+      <path d="M 540 150 C 590 150, 590 168, 640 168" stroke="#CFEF00" strokeWidth="2.5" fill="none" />
+    </svg>
+    {[
+      { x: 40, y: 110, t: "提示词", ic: "type", accent: false, body: "618 化妆品营销海报，多巴胺配色" },
+      { x: 330, y: 100, t: "文生图 · Flux Pro", ic: "sparkles", accent: true, body: "3:4 · ×5" },
+      { x: 640, y: 110, t: "输出 · 图片", ic: "image", accent: false, body: "5 张候选" },
+    ].map((n, i) => (
+      <div key={i} style={{ position: "absolute", left: n.x, top: n.y, width: 180,
+        background: "#fff", border: "1px solid #E1E3D8", borderRadius: 14, boxShadow: "0 6px 16px rgba(20,22,14,0.07)", overflow: "hidden" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, padding: "10px 12px",
+          borderBottom: "1px solid #EDEFE6", background: n.accent ? "#CFEF00" : "#FCFDF8",
+          fontSize: 12.5, fontWeight: 700, color: "#16180F", fontFamily: "var(--font-cjk)" }}>{n.t}</div>
+        <div style={{ padding: 12, fontSize: 12, color: "#43473A", fontFamily: "var(--font-cjk)", lineHeight: 1.5 }}>{n.body}</div>
+      </div>
+    ))}
+    <div style={{ position: "absolute", bottom: 18, left: "50%", transform: "translateX(-50%)",
+      display: "flex", alignItems: "center", gap: 8, padding: "7px 12px", background: "#fff",
+      border: "1px solid #E1E3D8", borderRadius: 9999, boxShadow: "0 2px 8px rgba(20,22,14,0.06)" }}>
+      {["选择", "上传", "框", "文字"].map((t, i) => (
+        <span key={i} style={{ fontSize: 12, color: "#5E6253", fontFamily: "var(--font-cjk)", padding: "2px 8px",
+          borderRight: i < 3 ? "1px solid #EDEFE6" : "none" }}>{t}</span>
+      ))}
+    </div>
+  </div>
+);
+
+const AgentPage = ({ accent, initial }) => {
+  const [messages, setMessages] = useStateAg([]);
+  const [input, setInput] = useStateAg("");
+  const [activeConvo, setActiveConvo] = useStateAg(initial ? 1 : null);
+  const [canvasOpen, setCanvasOpen] = useStateAg(false);
+  const [product, setProduct] = useStateAg(PRODUCT);
+  const [convCollapsed, setConvCollapsed] = useStateAg(false);
+  const scrollRef = useRefAg(null);
+  const skuCountRef = useRefAg(0);
+
+  useEffectAg(() => { if (initial) sendMessage(initial); }, []);
+  useEffectAg(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [messages]);
+
+  const sendMessage = (text) => {
+    if (!text || !text.trim()) return;
+    const hasSku = /SKU\s*(?:ID)?\s*[:：]?\s*\d+/i.test(text);
+    const prod = hasSku ? { ...product, ratio: skuCountRef.current++ % 2 === 0 ? "3/4" : "1/1" } : null;
+    setMessages(prev => [...prev, { id: Date.now(), role: "user", text, product: prod }]);
+    setInput("");
+    setTimeout(() => {
+      setMessages(prev => [...prev, {
+        id: Date.now()+1, role: "agent", phase: "thinking",
+        think: {
+          paras: [
+            "已读取到商品 `SKU 6920174503128`（冰丝速干运动套装）。根据 `image-ecommerce` 技能的核心要求：商品外观生成必须用 `image_to_image`，以 SKU 主图作为 `ref_imgs`，禁止用 `text_to_image` 凭空生成商品外观。",
+            "确认执行要点：",
+          ],
+          list: [
+            "以 SKU 主图为参考图，保持商品版型与配色一致",
+            "按「运动户外 / 运动套装」类目匹配场景与构图",
+            "生成 5 张候选主图，供筛选进入下一步",
+          ],
+          tail: "无冲突，开始按计划生成。",
+        },
+      }]);
+    }, 400);
+    setTimeout(() => {
+      setMessages(prev => [...prev, {
+        id: Date.now()+2, role: "agent", phase: "result",
+        text: "已生成 5 张主图",
+        works: [1, 2, 3, 4, 5].map(i => ({ id: i, kind: ["summer","kids","portrait","snack","poster"][i-1] })),
+      }]);
+    }, 1800);
+  };
+
+  const newChat = () => { setMessages([]); setActiveConvo(null); };
+
+  return (
+    <div style={{ display: "flex", height: "100vh", position: "relative" }}>
+      {!convCollapsed && (
+        <ConvoSidebar accent={accent} activeId={activeConvo} onSelect={setActiveConvo} onNew={newChat} onCollapse={() => setConvCollapsed(true)} />
+      )}
+      {convCollapsed && (
+        <button onClick={() => setConvCollapsed(false)} title="展开目录"
+          style={{ position: "absolute", top: 18, left: 18, zIndex: 25, height: 36, padding: "0 12px", gap: 8,
+            display: "inline-flex", alignItems: "center", background: "#fff", border: "1px solid #E1E3D8",
+            borderRadius: 9999, boxShadow: "0 2px 8px rgba(20,22,14,0.05)", cursor: "pointer",
+            fontSize: 13, fontWeight: 600, color: "#16180F", fontFamily: "var(--font-cjk)" }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7E8273" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
+          {(CONVOS.find(c => c.id === activeConvo) || {}).title
+            || (messages.length > 0 ? (messages.find(m => m.role === "user") || {}).text?.slice(0, 12) || "未命名创作" : "新的创作")}
+        </button>
+      )}
+
+      <div style={{ flex: canvasOpen ? "0 0 46%" : 1, minWidth: 0, position: "relative",
+                    display: "flex", flexDirection: "column", height: "100vh", background: "#F6F7F1",
+                    transition: "flex-basis .25s ease" }}>
+        <FloatingToolbar canvasOpen={canvasOpen} onToggleCanvas={() => setCanvasOpen(v => !v)} />
+
+        {/* 消息区 */}
+        <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: "72px 0 200px" }}>
+          <div style={{ maxWidth: 820, margin: "0 auto", padding: "0 28px" }}>
+            {messages.length === 0 && (
+              <div style={{ textAlign: "center", paddingTop: 40 }}>
+                <div style={{ width: 120, height: 120, display: "inline-block", position: "relative", overflow: "hidden", borderRadius: "50%", marginBottom: -20 }}>
+                  <img src="assets/logo-mark.svg" alt="萤火虫" style={{ position: "absolute", top: "50%", left: "50%", width: 84, height: 84, transform: "translate(-50%,-50%)", pointerEvents: "none" }} />
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, marginTop: 20, color: "#16180F", fontFamily: "var(--font-cjk)", letterSpacing: -0.3 }}>我能帮你做什么？</div>
+                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 12, marginTop: 32, maxWidth: 680, marginInline: "auto" }}>
+                  {SCENARIOS.map(s => {
+                    const IconCmp = window[s.icon];
+                    return (
+                    <button key={s.label} onClick={() => s.prompt && sendMessage(s.prompt)}
+                      style={{ padding: "10px 20px", borderRadius: 9999, border: "1px solid #E1E3D8", background: "#fff",
+                        cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 9, fontFamily: "var(--font-cjk)",
+                        fontSize: 14, fontWeight: 500, color: "#16180F", transition: "all 0.16s",
+                        boxShadow: "0 1px 3px rgba(20,22,14,0.04)" }}
+                      onMouseEnter={e => { e.currentTarget.style.borderColor = accent; e.currentTarget.style.background = "#FBFCF0"; e.currentTarget.style.boxShadow = "0 4px 12px rgba(207,239,0,0.15)"; }}
+                      onMouseLeave={e => { e.currentTarget.style.borderColor = "#E1E3D8"; e.currentTarget.style.background = "#fff"; e.currentTarget.style.boxShadow = "0 1px 3px rgba(20,22,14,0.04)"; }}>
+                      {IconCmp ? <IconCmp size={16} style={{ color: s.color || "#7E8273" }} /> : null}
+                      {s.label}
+                    </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {messages.map(m => (
+              <div key={m.id} style={{ marginBottom: 48 }}>
+                {m.role === "user" ? (
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 7 }}>
+                    {m.product && (
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+                        <MiniProductCard product={m.product} mode="message" accent={accent} />
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, color: "#5F6E00", fontFamily: "var(--font-cjk)" }}>
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M20 6 9 17l-5-5" stroke="#5F6E00" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                          商品已读取，将作为生成依据
+                        </div>
+                      </div>
+                    )}
+                    <div style={{ maxWidth: "75%", padding: "10px 14px", borderRadius: 14, background: "#FFFFFF", color: "#16180F", border: "1px solid #E7E9DE", boxShadow: "0 1px 2px rgba(20,22,14,0.05)", fontSize: 13.5, lineHeight: 1.55, fontFamily: "var(--font-cjk)" }}><UserText text={m.text} /></div>
+                  </div>
+                ) : m.think ? (
+                  <ThinkingBlock think={m.think} />
+                ) : (
+                  <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                    <div style={{ flex: 1, maxWidth: "85%" }}>
+                      <div style={{ fontSize: 13.5, color: "#16180F", lineHeight: 1.55, marginBottom: 10, fontFamily: "var(--font-cjk)" }}>{m.text}</div>
+                      {m.plan && (
+                        <div style={{ background: "#fff", border: "1px solid #E1E3D8", borderRadius: 12, padding: 4, marginBottom: 8 }}>
+                          {m.plan.map((p, i) => (
+                            <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", borderRadius: 8 }}>
+                              <div style={{ width: 22, height: 22, borderRadius: "50%",
+                                background: p.state === "done" ? "#22c55e" : p.state === "running" ? accent : "#e5e6eb",
+                                color: "#fff", fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                                {p.state === "done" ? "✓" : p.state === "running" ? <div style={{ width: 8, height: 8, borderRadius: "50%", background: "#fff" }} /> : (i + 1)}
+                              </div>
+                              <div style={{ flex: 1, fontSize: 12.5, color: "#16180F", fontFamily: "var(--font-cjk)" }}>{p.step}</div>
+                              <div style={{ fontSize: 10.5, padding: "2px 8px", borderRadius: 999, background: "#f4f5f8", color: "#5E6253", fontWeight: 600, fontFamily: "var(--font-cjk)" }}>{p.skill}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {m.works && (
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, marginTop: 8 }}>
+                          {m.works.map(w => (
+                            <div key={w.id} style={{ aspectRatio: "3/4", borderRadius: 10, overflow: "hidden", position: "relative", cursor: "pointer", background: "#EDEFE6", border: "1px solid #E1E3D8" }}>
+                              <img src={WORK_IMGS[(w.id - 1) % WORK_IMGS.length]} alt={"候选" + w.id} style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 底部输入 */}
+        <div style={{ position: "absolute", bottom: 24, left: 28, right: 28, maxWidth: 820, margin: "0 auto", display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ background: "#fff", borderRadius: 16, padding: "12px 16px", border: "1px solid #E1E3D8",
+            boxShadow: "0 8px 28px rgba(20,22,14,0.08)", display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 32, height: 32, borderRadius: 8, border: "1.5px dashed #d0d0d8", display: "flex", alignItems: "center", justifyContent: "center", color: "#7E8273", flexShrink: 0, cursor: "pointer" }}>
+              <IconPlus size={14} />
+            </div>
+            <input value={input} onChange={e => setInput(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") sendMessage(input); }}
+              placeholder="描述你想创作的内容，比如「为这款商品SKUID: xxxx 生成电商套图」"
+              style={{ flex: 1, border: "none", outline: "none", fontSize: 13.5, fontFamily: "var(--font-cjk)", background: "transparent" }} />
+            <button onClick={() => sendMessage(input)} disabled={!input.trim()}
+              style={{ width: 32, height: 32, borderRadius: "50%", border: "none", background: input.trim() ? accent : "#e5e6eb", color: "#fff", cursor: input.trim() ? "pointer" : "not-allowed", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <IconArrowUp size={14} stroke={2.2} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {canvasOpen && <CanvasPanel />}
+    </div>
+  );
+};
+
+window.AgentPage = AgentPage;
